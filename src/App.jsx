@@ -24,6 +24,65 @@ import {
 } from 'lucide-react';
 
 // ============================================================================
+// CLIENTE DE SUPABASE (AUTOCONTENIDO PARA EVITAR ERRORES DE RESOLUCIÓN)
+// ============================================================================
+
+const ENV_SUPABASE_URL = '';
+
+const ENV_SUPABASE_ANON_KEY = '';
+
+function getSupabaseCredentials() {
+  let saved = {};
+  try {
+    saved = JSON.parse(localStorage.getItem('mv_supabase_creds_v1') || '{}');
+  } catch {
+    saved = {};
+  }
+  const url = (saved.url || ENV_SUPABASE_URL || '').trim();
+  const anonKey = (saved.anonKey || ENV_SUPABASE_ANON_KEY || '').trim();
+  return { url, anonKey };
+}
+
+function buildSupabaseHeaders(anonKey) {
+  return {
+    apikey: anonKey,
+    Authorization: `Bearer ${anonKey}`,
+    'Content-Type': 'application/json',
+    Prefer: 'return=representation',
+  };
+}
+
+async function loadStateFromSupabase() {
+  const { url, anonKey } = getSupabaseCredentials();
+  if (!url.startsWith('http') || !anonKey) {
+    return null;
+  }
+  const endpoint = `${url.replace(/\/+$/, '')}/rest/v1/medivalidar_state?id=eq.main&select=data`;
+  const res = await fetch(endpoint, { headers: buildSupabaseHeaders(anonKey) });
+  if (!res.ok) throw new Error('Error leyendo de Supabase');
+  const rows = await res.json();
+  return rows?.[0]?.data || null;
+}
+
+async function saveStateToSupabase(data) {
+  const { url, anonKey } = getSupabaseCredentials();
+  if (!url.startsWith('http') || !anonKey) {
+    return false;
+  }
+  const endpoint = `${url.replace(/\/+$/, '')}/rest/v1/medivalidar_state?id=eq.main`;
+  const res = await fetch(endpoint, {
+    method: 'PATCH',
+    headers: buildSupabaseHeaders(anonKey),
+    body: JSON.stringify({
+      data,
+      updated_at: new Date().toISOString(),
+    }),
+  });
+  if (!res.ok) throw new Error('Error guardando en Supabase');
+  return true;
+}
+
+// ============================================================================
 // DATOS INICIALES Y CONFIGURACIÓN POR DEFECTO (EN CERO)
 // ============================================================================
 
@@ -38,27 +97,13 @@ const INITIAL_CLOUD_CONFIG = {
   autoSync: false,
 };
 
-// Servicios prestados (inicia vacío para configurar desde cero)
 const INITIAL_SPECIALTIES = [];
-
-// Combinaciones EPS + Especialidad que NO requieren autorización (Solo Orden Médica)
 const INITIAL_EXEMPT_RULES = [];
-
-// Tabla de ecografías realizadas y facturables por el ginecólogo según semanas de gestación
 const INITIAL_ULTRASOUND_RULES = [];
-
-// Autorizaciones ya facturadas/usadas para cruce automático
 const INITIAL_USED_AUTHS = [];
-
-// Base de pacientes recurrentes para autocompletado en Paso 3
 const INITIAL_PATIENTS_DB = [];
-
-// Agenda / Cupos por fecha
 const INITIAL_QUOTAS = [];
-
-// Solicitudes iniciales en bandeja
 const INITIAL_APPOINTMENTS = [];
-
 const INITIAL_EPS_LIST = ['Nueva EPS', 'Coosalud', 'Mutual Ser', 'Cajacopi', 'Salud Total', 'Otra'];
 
 const REJECTION_REASONS = [
@@ -100,7 +145,7 @@ function usePersistentState(key, initialValue) {
     try {
       localStorage.setItem(key, JSON.stringify(state));
     } catch {
-      // Ignorar errores de almacenamiento si el navegador restringe localStorage
+      // Ignorar errores de almacenamiento
     }
   }, [key, state]);
 
@@ -112,7 +157,7 @@ function usePersistentState(key, initialValue) {
 // ============================================================================
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState('whatsapp'); // 'whatsapp' | 'validation' | 'quotas' | 'config'
+  const [activeTab, setActiveTab] = useState('whatsapp');
 
   const [ipsConfig, setIpsConfig] = usePersistentState('mv_ips_config_clean_v1', INITIAL_IPS_CONFIG);
   const [cloudConfig, setCloudConfig] = usePersistentState('mv_cloud_config_v1', INITIAL_CLOUD_CONFIG);
@@ -128,16 +173,70 @@ export default function App() {
   const [quotas, setQuotas] = usePersistentState('mv_quotas_clean_v1', INITIAL_QUOTAS);
   const [appointments, setAppointments] = usePersistentState('mv_appointments_clean_v1', INITIAL_APPOINTMENTS);
 
+  const [cloudReady, setCloudReady] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const remote = await loadStateFromSupabase();
+        if (active && remote && Object.keys(remote).length > 0) {
+          if (remote.ipsConfig) setIpsConfig(remote.ipsConfig);
+          if (Array.isArray(remote.specialties)) setSpecialties(remote.specialties);
+          if (Array.isArray(remote.epsList)) setEpsList(remote.epsList);
+          if (Array.isArray(remote.exemptRules)) setExemptRules(remote.exemptRules);
+          if (Array.isArray(remote.ultrasoundRules)) setUltrasoundRules(remote.ultrasoundRules);
+          if (Array.isArray(remote.usedAuths)) setUsedAuths(remote.usedAuths);
+          if (Array.isArray(remote.patientsDb)) setPatientsDb(remote.patientsDb);
+          if (Array.isArray(remote.quotas)) setQuotas(remote.quotas);
+          if (Array.isArray(remote.appointments)) setAppointments(remote.appointments);
+        }
+      } catch {
+        // Si falla la red, continúa con datos locales
+      } finally {
+        if (active) setCloudReady(true);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!cloudReady) return;
+    const timer = setTimeout(() => {
+      saveStateToSupabase({
+        ipsConfig,
+        specialties,
+        epsList,
+        exemptRules,
+        ultrasoundRules,
+        usedAuths,
+        patientsDb,
+        quotas,
+        appointments,
+      }).catch(() => {});
+    }, 500);
+    return () => clearTimeout(timer);
+  }, [
+    cloudReady,
+    ipsConfig,
+    specialties,
+    epsList,
+    exemptRules,
+    ultrasoundRules,
+    usedAuths,
+    patientsDb,
+    quotas,
+    appointments,
+  ]);
+
   const [toast, setToast] = useState(null);
   const notify = (msg, type = 'success') => {
     setToast({ msg, type });
     setTimeout(() => setToast(null), 3600);
   };
 
-  /**
-   * Envía un evento o snapshot a un endpoint en la nube (n8n / API / Webhook)
-   * si el usuario configuró URL de sincronización o webhook de WhatsApp.
-   */
   const dispatchToCloud = async (eventName, payload, targetUrlOverride = '') => {
     const url = (targetUrlOverride || cloudConfig.syncUrl || '').trim();
     if (!url) return false;
@@ -158,9 +257,6 @@ export default function App() {
     }
   };
 
-  /**
-   * Permite cargar datos guardados en la nube desde cualquier computador.
-   */
   const pullFromCloud = async () => {
     const url = (cloudConfig.syncUrl || '').trim();
     if (!url) {
@@ -280,9 +376,7 @@ export default function App() {
     setSpecialties((prev) => prev.filter((s) => s.id !== specId));
     setQuotas((prev) => prev.filter((q) => q.specialtyId !== specId));
     setExemptRules((prev) => prev.filter((r) => r.specialtyId !== specId));
-    notify(
-      target ? `"${target.name}" eliminado del sistema.` : 'Servicio eliminado del sistema.'
-    );
+    notify(target ? `"${target.name}" eliminado del sistema.` : 'Servicio eliminado del sistema.');
   };
 
   const getQuotaStats = (quota) => {
@@ -358,7 +452,10 @@ export default function App() {
                     )}
                   </div>
                   <p className="text-xs text-slate-500 truncate max-w-xs sm:max-w-md">
-                    IPS: <span className="font-medium text-slate-700">{ipsConfig.remissionName || 'Sin configurar'}</span>
+                    IPS:{' '}
+                    <span className="font-medium text-slate-700">
+                      {ipsConfig.remissionName || 'Sin configurar'}
+                    </span>
                   </p>
                 </div>
               </div>
@@ -1410,8 +1507,7 @@ function ValidationInboxTab({
     });
   }, [appointments, statusFilter, searchTerm]);
 
-  const activeReq =
-    appointments.find((a) => a.id === selectedId) || filteredList[0] || null;
+  const activeReq = appointments.find((a) => a.id === selectedId) || filteredList[0] || null;
 
   useEffect(() => {
     if (!activeReq) return;
@@ -1474,8 +1570,7 @@ function ValidationInboxTab({
   const isDateChanged = Boolean(
     activeReq &&
       selectedQuotaObj &&
-      (selectedQuotaObj.id !== activeReq.quotaId ||
-        selectedQuotaObj.date !== activeReq.date)
+      (selectedQuotaObj.id !== activeReq.quotaId || selectedQuotaObj.date !== activeReq.date)
   );
 
   const duplicateMatch = useMemo(() => {
@@ -1837,7 +1932,9 @@ function ValidationInboxTab({
                 >
                   <p>
                     <strong>Remitido a:</strong>{' '}
-                    {activeReq.docSimData?.remittedTo || ipsConfig.remissionName || 'Sin especificar'}
+                    {activeReq.docSimData?.remittedTo ||
+                      ipsConfig.remissionName ||
+                      'Sin especificar'}
                   </p>
                   <p>
                     <strong>Diagnóstico / Nota:</strong> {activeReq.docSimData?.diagnosis || '—'}
@@ -1875,7 +1972,8 @@ function ValidationInboxTab({
                     </div>
                   ) : (
                     <p className="text-[11px] text-teal-700">
-                      Ingresa las semanas de gestación para verificar si corresponde ecografía facturable por el ginecólogo.
+                      Ingresa las semanas de gestación para verificar si corresponde ecografía
+                      facturable por el ginecólogo.
                     </p>
                   )}
                 </div>
@@ -2109,7 +2207,8 @@ function QuotasAndWalkInTab({
           Abrir Fecha de Atención y Cupos
         </h2>
         <p className="text-xs text-slate-500 mb-4">
-          Programa las fechas en que atiende cada servicio prestado y controla los cupos compartidos con ventanilla.
+          Programa las fechas en que atiende cada servicio prestado y controla los cupos compartidos
+          con ventanilla.
         </p>
 
         {specialties.length === 0 ? (
@@ -2289,6 +2388,10 @@ function RulesAndConfigTab({
   );
   const [autoSync, setAutoSync] = useState(Boolean(cloudConfig.autoSync));
 
+  const initialCreds = getSupabaseCredentials();
+  const [supabaseUrlInput, setSupabaseUrlInput] = useState(initialCreds.url || '');
+  const [supabaseAnonKeyInput, setSupabaseAnonKeyInput] = useState(initialCreds.anonKey || '');
+
   const [newSpecName, setNewSpecName] = useState('');
   const [newSpecIdType, setNewSpecIdType] = useState('general');
   const [newSpecMode, setNewSpecMode] = useState('arrival');
@@ -2323,6 +2426,22 @@ function RulesAndConfigTab({
       setExSpec(specialties[0].id);
     }
   }, [specialties, exSpec]);
+
+  const handleSaveSupabaseCreds = (e) => {
+    e.preventDefault();
+    try {
+      localStorage.setItem(
+        'mv_supabase_creds_v1',
+        JSON.stringify({
+          url: supabaseUrlInput.trim(),
+          anonKey: supabaseAnonKeyInput.trim(),
+        })
+      );
+      notify('Credenciales de Supabase guardadas.');
+    } catch {
+      notify('No se pudieron guardar las credenciales.', 'error');
+    }
+  };
 
   const handleSaveCloud = (e) => {
     e.preventDefault();
@@ -2475,16 +2594,16 @@ function RulesAndConfigTab({
 
   return (
     <div className="space-y-6">
-      {/* 0. CONEXIÓN A LA NUBE Y WHATSAPP REAL */}
       <div className="bg-white rounded-2xl shadow-sm border border-sky-200 p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
             <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
               <Cloud className="w-5 h-5 text-sky-600" />
-              <span>Conexión en la Nube (Cualquier PC) y Webhook de WhatsApp</span>
+              <span>Conexión en la Nube (Supabase / Webhook) y WhatsApp</span>
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Conecta tu endpoint en la nube (n8n, Make, Supabase/API propia) para sincronizar datos entre equipos y disparar mensajes reales por WhatsApp.
+              Configura tu Project URL y Anon Key de Supabase para persistir el estado en la nube, o
+              conecta webhooks externos.
             </p>
           </div>
           <div className="flex gap-2">
@@ -2505,7 +2624,30 @@ function RulesAndConfigTab({
           </div>
         </div>
 
-        <form onSubmit={handleSaveCloud} className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
+        <form onSubmit={handleSaveSupabaseCreds} className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
+          <input
+            type="url"
+            value={supabaseUrlInput}
+            onChange={(e) => setSupabaseUrlInput(e.target.value)}
+            placeholder="Supabase Project URL (https://xxxx.supabase.co)"
+            className="md:col-span-5 text-xs border border-slate-300 rounded-xl px-3 py-2.5 bg-slate-50"
+          />
+          <input
+            type="password"
+            value={supabaseAnonKeyInput}
+            onChange={(e) => setSupabaseAnonKeyInput(e.target.value)}
+            placeholder="Supabase anon / public key"
+            className="md:col-span-5 text-xs border border-slate-300 rounded-xl px-3 py-2.5 bg-slate-50"
+          />
+          <button
+            type="submit"
+            className="md:col-span-2 bg-sky-700 hover:bg-sky-800 text-white text-xs font-bold py-2.5 rounded-xl"
+          >
+            Guardar Supabase
+          </button>
+        </form>
+
+        <form onSubmit={handleSaveCloud} className="grid grid-cols-1 md:grid-cols-12 gap-2.5 pt-2 border-t border-slate-100">
           <input
             type="url"
             value={syncUrl}
@@ -2538,7 +2680,6 @@ function RulesAndConfigTab({
         </form>
       </div>
 
-      {/* ASISTENTE RÁPIDO DE PUESTA EN MARCHA */}
       <div className="bg-gradient-to-r from-emerald-50 to-teal-50 rounded-2xl border border-emerald-200 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-700 block">
@@ -2548,7 +2689,8 @@ function RulesAndConfigTab({
             ¿Quieres cargar una estructura base lista para operar hoy y luego ajustarla a tu IPS?
           </h3>
           <p className="text-xs text-slate-600 mt-0.5">
-            Activa servicios mensuales, fechas de atención, reglas de exención y ecografías obstétricas en un clic.
+            Activa servicios mensuales, fechas de atención, reglas de exención y ecografías
+            obstétricas en un clic.
           </p>
         </div>
         <button
@@ -2560,7 +2702,6 @@ function RulesAndConfigTab({
         </button>
       </div>
 
-      {/* 1. NOMBRE EXACTO DE REMISIÓN */}
       <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
         <h2 className="text-base font-bold text-slate-900 mb-1">
           1. Nombre Exacto de Remisión de Nuestro Centro (IPS)
@@ -2592,14 +2733,14 @@ function RulesAndConfigTab({
         </form>
       </div>
 
-      {/* 2. SERVICIOS PRESTADOS Y FECHAS DE ATENCIÓN */}
       <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 space-y-4">
         <div>
           <h2 className="text-base font-bold text-slate-900 mb-1">
             2. Servicios Prestados y Fechas de Atención (1 día al mes)
           </h2>
           <p className="text-xs text-slate-500">
-            Solo los servicios agregados aquí aparecen en el menú de WhatsApp. Elimina cualquier servicio que no se preste.
+            Solo los servicios agregados aquí aparecen en el menú de WhatsApp. Elimina cualquier
+            servicio que no se preste.
           </p>
         </div>
 
@@ -2716,7 +2857,6 @@ function RulesAndConfigTab({
         </div>
       </div>
 
-      {/* 3. EPS Y EPS EXENTAS DE AUTORIZACIÓN */}
       <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 space-y-4">
         <div>
           <h2 className="text-base font-bold text-slate-900 mb-1">
@@ -2819,7 +2959,6 @@ function RulesAndConfigTab({
         </div>
       </div>
 
-      {/* 4. ECOGRAFÍAS SEGÚN SEMANAS DE GESTACIÓN */}
       <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
         <h2 className="text-base font-bold text-slate-900 flex items-center gap-2 mb-1">
           <Baby className="w-5 h-5 text-teal-600" />
@@ -2901,7 +3040,6 @@ function RulesAndConfigTab({
         </div>
       </div>
 
-      {/* 5. AUTORIZACIONES YA USADAS / FACTURADAS */}
       <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
         <h2 className="text-base font-bold text-slate-900 flex items-center gap-2 mb-1">
           <ShieldAlert className="w-5 h-5 text-rose-600" />
