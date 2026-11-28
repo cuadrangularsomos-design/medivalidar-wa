@@ -51,11 +51,16 @@ async function loadStateFromSupabase() {
     return null;
   }
   try {
-    const endpoint = `${url.replace(/\/+$/, '')}/rest/v1/medivalidar_state?id=eq.main&select=data`;
+    const endpoint = `${url.replace(/\/+$/, '')}/rest/v1/medivalidar_state?id=eq.main&select=data,updated_at`;
     const res = await fetch(endpoint, { headers: buildSupabaseHeaders(anonKey) });
     if (!res.ok) throw new Error('Error leyendo de Supabase');
     const rows = await res.json();
-    return rows?.[0]?.data || null;
+    const row = rows?.[0];
+    if (!row || !row.data || typeof row.data !== 'object') return null;
+    return {
+      data: row.data,
+      updatedAt: row.updated_at || '',
+    };
   } catch (err) {
     throw err;
   }
@@ -66,6 +71,7 @@ async function saveStateToSupabase(data) {
   if (!url.startsWith('http') || !anonKey) {
     return false;
   }
+  const stampedAt = new Date().toISOString();
   try {
     const endpoint = `${url.replace(/\/+$/, '')}/rest/v1/medivalidar_state?on_conflict=id`;
     const res = await fetch(endpoint, {
@@ -74,13 +80,16 @@ async function saveStateToSupabase(data) {
       body: JSON.stringify([
         {
           id: 'main',
-          data,
-          updated_at: new Date().toISOString(),
+          data: {
+            ...data,
+            _syncedAt: stampedAt,
+          },
+          updated_at: stampedAt,
         },
       ]),
     });
     if (!res.ok) throw new Error('Error guardando en Supabase');
-    return true;
+    return stampedAt;
   } catch (err) {
     throw err;
   }
@@ -178,24 +187,61 @@ export default function App() {
   const [appointments, setAppointments] = usePersistentState('mv_appointments_clean_v1', INITIAL_APPOINTMENTS);
 
   const [cloudReady, setCloudReady] = useState(false);
+  const lastRemoteStampRef = React.useRef('');
+  const isApplyingRemoteRef = React.useRef(false);
 
-  // Carga automática desde Supabase al abrir la app y refresco periódico para otros dispositivos
+  const applyRemoteSnapshot = React.useCallback(
+    (remote) => {
+      if (!remote || typeof remote !== 'object') return;
+      isApplyingRemoteRef.current = true;
+      if (remote.ipsConfig) setIpsConfig(remote.ipsConfig);
+      if (Array.isArray(remote.specialties)) setSpecialties(remote.specialties);
+      if (Array.isArray(remote.epsList)) setEpsList(remote.epsList);
+      if (Array.isArray(remote.exemptRules)) setExemptRules(remote.exemptRules);
+      if (Array.isArray(remote.ultrasoundRules)) setUltrasoundRules(remote.ultrasoundRules);
+      if (Array.isArray(remote.usedAuths)) setUsedAuths(remote.usedAuths);
+      if (Array.isArray(remote.patientsDb)) setPatientsDb(remote.patientsDb);
+      if (Array.isArray(remote.quotas)) setQuotas(remote.quotas);
+      if (Array.isArray(remote.appointments)) setAppointments(remote.appointments);
+      setTimeout(() => {
+        isApplyingRemoteRef.current = false;
+      }, 150);
+    },
+    [
+      setIpsConfig,
+      setSpecialties,
+      setEpsList,
+      setExemptRules,
+      setUltrasoundRules,
+      setUsedAuths,
+      setPatientsDb,
+      setQuotas,
+      setAppointments,
+    ]
+  );
+
+  // Carga automática desde Supabase al abrir la app y refresco continuo para otros dispositivos
   useEffect(() => {
     let active = true;
 
     const syncFromRemote = async () => {
       try {
-        const remote = await loadStateFromSupabase();
-        if (!active || !remote || typeof remote !== 'object') return;
-        if (remote.ipsConfig) setIpsConfig(remote.ipsConfig);
-        if (Array.isArray(remote.specialties)) setSpecialties(remote.specialties);
-        if (Array.isArray(remote.epsList)) setEpsList(remote.epsList);
-        if (Array.isArray(remote.exemptRules)) setExemptRules(remote.exemptRules);
-        if (Array.isArray(remote.ultrasoundRules)) setUltrasoundRules(remote.ultrasoundRules);
-        if (Array.isArray(remote.usedAuths)) setUsedAuths(remote.usedAuths);
-        if (Array.isArray(remote.patientsDb)) setPatientsDb(remote.patientsDb);
-        if (Array.isArray(remote.quotas)) setQuotas(remote.quotas);
-        if (Array.isArray(remote.appointments)) setAppointments(remote.appointments);
+        const result = await loadStateFromSupabase();
+        if (!active || !result || !result.data) return;
+        const remoteStamp = result.data._syncedAt || result.updatedAt || '';
+        const hasRemoteContent =
+          Boolean(result.data.ipsConfig?.remissionName) ||
+          (Array.isArray(result.data.specialties) && result.data.specialties.length > 0) ||
+          (Array.isArray(result.data.quotas) && result.data.quotas.length > 0) ||
+          (Array.isArray(result.data.appointments) && result.data.appointments.length > 0) ||
+          (Array.isArray(result.data.exemptRules) && result.data.exemptRules.length > 0) ||
+          (Array.isArray(result.data.ultrasoundRules) && result.data.ultrasoundRules.length > 0) ||
+          (Array.isArray(result.data.usedAuths) && result.data.usedAuths.length > 0);
+
+        if (remoteStamp && remoteStamp !== lastRemoteStampRef.current && hasRemoteContent) {
+          lastRemoteStampRef.current = remoteStamp;
+          applyRemoteSnapshot(result.data);
+        }
       } catch {
         // Si no hay red o la tabla aún no responde, sigue con datos locales
       } finally {
@@ -204,30 +250,37 @@ export default function App() {
     };
 
     syncFromRemote();
-    const interval = setInterval(syncFromRemote, 5000);
+    const interval = setInterval(syncFromRemote, 2500);
 
     return () => {
       active = false;
       clearInterval(interval);
     };
-  }, []);
+  }, [applyRemoteSnapshot]);
 
   // Guardado automático en Supabase cada vez que cambia cualquier dato en la plataforma
   useEffect(() => {
-    if (!cloudReady) return;
-    const timer = setTimeout(() => {
-      saveStateToSupabase({
-        ipsConfig,
-        specialties,
-        epsList,
-        exemptRules,
-        ultrasoundRules,
-        usedAuths,
-        patientsDb,
-        quotas,
-        appointments,
-      }).catch(() => {});
-    }, 300);
+    if (!cloudReady || isApplyingRemoteRef.current) return;
+    const timer = setTimeout(async () => {
+      try {
+        const stamped = await saveStateToSupabase({
+          ipsConfig,
+          specialties,
+          epsList,
+          exemptRules,
+          ultrasoundRules,
+          usedAuths,
+          patientsDb,
+          quotas,
+          appointments,
+        });
+        if (typeof stamped === 'string') {
+          lastRemoteStampRef.current = stamped;
+        }
+      } catch {
+        // Reintenta en el próximo cambio
+      }
+    }, 250);
 
     return () => clearTimeout(timer);
   }, [
