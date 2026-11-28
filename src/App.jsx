@@ -24,12 +24,12 @@ import {
 } from 'lucide-react';
 
 // ============================================================================
-// CLIENTE DE SUPABASE (AUTOCONTENIDO PARA EVITAR ERRORES DE RESOLUCIÓN)
+// CONFIGURACIÓN GLOBAL DE SUPABASE (OPCIONAL: PEGA AQUÍ PARA TODOS LOS EQUIPOS)
 // ============================================================================
-
-const ENV_SUPABASE_URL = '';
-
-const ENV_SUPABASE_ANON_KEY = '';
+// Si dejas esto vacío aquí, igual puedes pegarlo dentro de la app en "Reglas y Nube",
+// pero si lo pegas aquí y lo subes a GitHub, cualquier dispositivo cargará tus datos.
+const DEFAULT_SUPABASE_URL = '';
+const DEFAULT_SUPABASE_ANON_KEY = '';
 
 function getSupabaseCredentials() {
   let saved = {};
@@ -38,8 +38,8 @@ function getSupabaseCredentials() {
   } catch {
     saved = {};
   }
-  const url = (saved.url || ENV_SUPABASE_URL || '').trim();
-  const anonKey = (saved.anonKey || ENV_SUPABASE_ANON_KEY || '').trim();
+  const url = (DEFAULT_SUPABASE_URL || saved.url || '').trim();
+  const anonKey = (DEFAULT_SUPABASE_ANON_KEY || saved.anonKey || '').trim();
   return { url, anonKey };
 }
 
@@ -48,7 +48,7 @@ function buildSupabaseHeaders(anonKey) {
     apikey: anonKey,
     Authorization: `Bearer ${anonKey}`,
     'Content-Type': 'application/json',
-    Prefer: 'return=representation',
+    Prefer: 'resolution=merge-duplicates,return=representation',
   };
 }
 
@@ -69,14 +69,17 @@ async function saveStateToSupabase(data) {
   if (!url.startsWith('http') || !anonKey) {
     return false;
   }
-  const endpoint = `${url.replace(/\/+$/, '')}/rest/v1/medivalidar_state?id=eq.main`;
+  const endpoint = `${url.replace(/\/+$/, '')}/rest/v1/medivalidar_state?on_conflict=id`;
   const res = await fetch(endpoint, {
-    method: 'PATCH',
+    method: 'POST',
     headers: buildSupabaseHeaders(anonKey),
-    body: JSON.stringify({
-      data,
-      updated_at: new Date().toISOString(),
-    }),
+    body: JSON.stringify([
+      {
+        id: 'main',
+        data,
+        updated_at: new Date().toISOString(),
+      },
+    ]),
   });
   if (!res.ok) throw new Error('Error guardando en Supabase');
   return true;
@@ -174,9 +177,11 @@ export default function App() {
   const [appointments, setAppointments] = usePersistentState('mv_appointments_clean_v1', INITIAL_APPOINTMENTS);
 
   const [cloudReady, setCloudReady] = useState(false);
+  const [credsVersion, setCredsVersion] = useState(0);
 
   useEffect(() => {
     let active = true;
+    setCloudReady(false);
     (async () => {
       try {
         const remote = await loadStateFromSupabase();
@@ -200,7 +205,7 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [credsVersion]);
 
   useEffect(() => {
     if (!cloudReady) return;
@@ -216,7 +221,7 @@ export default function App() {
         quotas,
         appointments,
       }).catch(() => {});
-    }, 500);
+    }, 400);
     return () => clearTimeout(timer);
   }, [
     cloudReady,
@@ -258,9 +263,32 @@ export default function App() {
   };
 
   const pullFromCloud = async () => {
+    const creds = getSupabaseCredentials();
+    if (creds.url && creds.anonKey) {
+      try {
+        const remote = await loadStateFromSupabase();
+        if (remote && Object.keys(remote).length > 0) {
+          if (remote.ipsConfig) setIpsConfig(remote.ipsConfig);
+          if (Array.isArray(remote.specialties)) setSpecialties(remote.specialties);
+          if (Array.isArray(remote.epsList)) setEpsList(remote.epsList);
+          if (Array.isArray(remote.exemptRules)) setExemptRules(remote.exemptRules);
+          if (Array.isArray(remote.ultrasoundRules)) setUltrasoundRules(remote.ultrasoundRules);
+          if (Array.isArray(remote.usedAuths)) setUsedAuths(remote.usedAuths);
+          if (Array.isArray(remote.patientsDb)) setPatientsDb(remote.patientsDb);
+          if (Array.isArray(remote.quotas)) setQuotas(remote.quotas);
+          if (Array.isArray(remote.appointments)) setAppointments(remote.appointments);
+          notify('Datos cargados desde Supabase.');
+          return;
+        }
+      } catch {
+        notify('No se pudo leer desde Supabase. Verifica la tabla y claves.', 'error');
+        return;
+      }
+    }
+
     const url = (cloudConfig.syncUrl || '').trim();
     if (!url) {
-      notify('Configura primero la URL de sincronización en la nube.', 'error');
+      notify('Configura primero Supabase o una URL de sincronización en la nube.', 'error');
       return;
     }
     try {
@@ -283,7 +311,7 @@ export default function App() {
   };
 
   const pushSnapshotToCloud = async () => {
-    const ok = await dispatchToCloud('SNAPSHOT_SYNC', {
+    const snapshot = {
       ipsConfig,
       specialties,
       epsList,
@@ -293,11 +321,24 @@ export default function App() {
       patientsDb,
       quotas,
       appointments,
-    });
+    };
+    const creds = getSupabaseCredentials();
+    if (creds.url && creds.anonKey) {
+      try {
+        await saveStateToSupabase(snapshot);
+        notify('Estado guardado en Supabase.');
+        return;
+      } catch {
+        notify('Error al guardar en Supabase. Revisa la URL, clave o tabla.', 'error');
+        return;
+      }
+    }
+
+    const ok = await dispatchToCloud('SNAPSHOT_SYNC', snapshot);
     if (ok) {
       notify('Estado completo enviado a la nube.');
     } else {
-      notify('Configura una URL de sincronización en la nube para enviar.', 'error');
+      notify('Configura Supabase o una URL de sincronización en la nube para enviar.', 'error');
     }
   };
 
@@ -427,6 +468,8 @@ export default function App() {
     notify('Plataforma reiniciada en cero.');
   };
 
+  const hasSupabase = Boolean(getSupabaseCredentials().url && getSupabaseCredentials().anonKey);
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-800 flex flex-col font-sans">
       <header className="bg-white border-b border-slate-200 sticky top-0 z-30 shadow-sm">
@@ -445,9 +488,9 @@ export default function App() {
                     <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
                       {specialties.length} servicios prestados
                     </span>
-                    {cloudConfig.syncUrl && (
+                    {(hasSupabase || cloudConfig.syncUrl) && (
                       <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-sky-50 text-sky-700 border border-sky-200 flex items-center gap-1">
-                        <Cloud className="w-3 h-3" /> Nube conectada
+                        <Cloud className="w-3 h-3" /> {hasSupabase ? 'Supabase activo' : 'Nube conectada'}
                       </span>
                     )}
                   </div>
@@ -616,6 +659,7 @@ export default function App() {
             setCloudConfig={setCloudConfig}
             onPullCloud={pullFromCloud}
             onPushCloud={pushSnapshotToCloud}
+            onCredsUpdated={() => setCredsVersion((v) => v + 1)}
             specialties={specialties}
             setSpecialties={setSpecialties}
             quotas={quotas}
@@ -2363,6 +2407,7 @@ function RulesAndConfigTab({
   setCloudConfig,
   onPullCloud,
   onPushCloud,
+  onCredsUpdated,
   specialties,
   setSpecialties,
   quotas,
@@ -2437,7 +2482,8 @@ function RulesAndConfigTab({
           anonKey: supabaseAnonKeyInput.trim(),
         })
       );
-      notify('Credenciales de Supabase guardadas.');
+      if (onCredsUpdated) onCredsUpdated();
+      notify('Credenciales de Supabase guardadas y sincronizando.');
     } catch {
       notify('No se pudieron guardar las credenciales.', 'error');
     }
@@ -2602,8 +2648,9 @@ function RulesAndConfigTab({
               <span>Conexión en la Nube (Supabase / Webhook) y WhatsApp</span>
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Configura tu Project URL y Anon Key de Supabase para persistir el estado en la nube, o
-              conecta webhooks externos.
+              Para que en otro dispositivo o navegador no salga en cero, pega aquí tu Project URL y
+              Anon Key de Supabase (o ponlos en DEFAULT_SUPABASE_URL y DEFAULT_SUPABASE_ANON_KEY en
+              App.jsx y súbelo a GitHub).
             </p>
           </div>
           <div className="flex gap-2">
@@ -2633,7 +2680,7 @@ function RulesAndConfigTab({
             className="md:col-span-5 text-xs border border-slate-300 rounded-xl px-3 py-2.5 bg-slate-50"
           />
           <input
-            type="password"
+            type="text"
             value={supabaseAnonKeyInput}
             onChange={(e) => setSupabaseAnonKeyInput(e.target.value)}
             placeholder="Supabase anon / public key"
@@ -2647,7 +2694,10 @@ function RulesAndConfigTab({
           </button>
         </form>
 
-        <form onSubmit={handleSaveCloud} className="grid grid-cols-1 md:grid-cols-12 gap-2.5 pt-2 border-t border-slate-100">
+        <form
+          onSubmit={handleSaveCloud}
+          className="grid grid-cols-1 md:grid-cols-12 gap-2.5 pt-2 border-t border-slate-100"
+        >
           <input
             type="url"
             value={syncUrl}
