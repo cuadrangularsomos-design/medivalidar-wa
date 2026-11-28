@@ -2715,6 +2715,130 @@ function RulesAndConfigTab({
         </form>
       </div>
 
+      {/* 2. SERVICIOS PRESTADOS Y FECHAS DE ATENCIÓN */}
+      <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 space-y-4">
+        <div>
+          <h2 className="text-base font-bold text-slate-900 mb-1">
+            2. Servicios Prestados y Fechas de Atención (1 día al mes)
+          </h2>
+          <p className="text-xs text-slate-500">
+            Solo los servicios agregados aquí aparecen en el menú de WhatsApp. Elimina cualquier servicio que no se preste.
+          </p>
+        </div>
+
+        <form
+          onSubmit={handleAddSpecialty}
+          className="grid grid-cols-1 sm:grid-cols-12 gap-2 bg-slate-50 p-3 rounded-xl border border-slate-200"
+        >
+          <input
+            type="text"
+            value={newSpecName}
+            onChange={(e) => setNewSpecName(e.target.value)}
+            placeholder="Nombre del servicio / especialista (ej. Ginecología, Medicina Interna)"
+            className="sm:col-span-4 text-xs border border-slate-300 rounded-lg px-2.5 py-2 bg-white"
+          />
+          <select
+            value={newSpecIdType}
+            onChange={(e) => setNewSpecIdType(e.target.value)}
+            className="sm:col-span-2 text-xs border border-slate-300 rounded-lg px-2 py-2 bg-white"
+          >
+            <option value="general">Servicio general</option>
+            <option value="gineco">Ginecología (Gestantes)</option>
+          </select>
+          <select
+            value={newSpecMode}
+            onChange={(e) => setNewSpecMode(e.target.value)}
+            className="sm:col-span-2 text-xs border border-slate-300 rounded-lg px-2 py-2 bg-white"
+          >
+            <option value="arrival">Orden de llegada</option>
+            <option value="scheduled">Con hora asignada</option>
+          </select>
+          <input
+            type="date"
+            value={newSpecDate}
+            onChange={(e) => setNewSpecDate(e.target.value)}
+            className="sm:col-span-2 text-xs border border-slate-300 rounded-lg px-2 py-2 bg-white"
+          />
+          <button
+            type="submit"
+            className="sm:col-span-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold py-2 rounded-lg"
+          >
+            + Agregar Servicio
+          </button>
+        </form>
+
+        <div className="space-y-3">
+          {specialties.length === 0 ? (
+            <div className="text-xs text-slate-400 text-center py-6 border border-dashed border-slate-200 rounded-xl">
+              No hay servicios agregados todavía.
+            </div>
+          ) : (
+            specialties.map((s) => {
+              const serviceDates = quotas.filter((q) => q.specialtyId === s.id);
+              return (
+                <div
+                  key={s.id}
+                  className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <span className="font-bold text-sm text-slate-900">{s.name}</span>
+                      <span className="ml-2 text-[11px] px-2 py-0.5 rounded-full bg-blue-100 text-blue-800 font-semibold">
+                        {s.frequency}
+                      </span>
+                    </div>
+                    <button
+                      onClick={() => onRemoveService(s.id)}
+                      className="text-xs text-rose-600 hover:text-rose-800 font-semibold flex items-center gap-1"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Eliminar</span>
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {serviceDates.map((sd) => (
+                      <span
+                        key={sd.id}
+                        className="inline-flex items-center gap-1.5 text-xs bg-white border border-slate-300 px-2.5 py-1 rounded-lg font-medium"
+                      >
+                        <span>
+                          {sd.dayLabel} ({sd.date})
+                        </span>
+                        <button
+                          onClick={() => handleDeleteServiceDate(sd.id)}
+                          className="text-rose-500 hover:text-rose-700"
+                        >
+                          ×
+                        </button>
+                      </span>
+                    ))}
+
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="date"
+                        value={dateInputsBySpec[s.id] || ''}
+                        onChange={(e) =>
+                          setDateInputsBySpec((prev) => ({ ...prev, [s.id]: e.target.value }))
+                        }
+                        className="text-xs border border-slate-300 rounded-lg px-2 py-1 bg-white"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => handleAddServiceDate(s.id)}
+                        className="text-xs bg-blue-600 hover:bg-blue-700 text-white font-semibold px-2.5 py-1 rounded-lg"
+                      >
+                        + Fecha
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </div>
+
       <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 space-y-4">
         <div>
           <h2 className="text-base font-bold text-slate-900 mb-1">
