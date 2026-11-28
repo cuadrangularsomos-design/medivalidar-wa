@@ -30,15 +30,10 @@ const DEFAULT_SUPABASE_URL = 'https://xshdklzzkadxmrgeltns.supabase.co';
 const DEFAULT_SUPABASE_ANON_KEY = 'sb_publishable_KbvSVFiIdkQD9H5DTCZZaA_adDY5UfG';
 
 function getSupabaseCredentials() {
-  let saved = {};
-  try {
-    saved = JSON.parse(localStorage.getItem('mv_supabase_creds_v1') || '{}');
-  } catch {
-    saved = {};
-  }
-  const url = (DEFAULT_SUPABASE_URL || saved.url || '').trim();
-  const anonKey = (DEFAULT_SUPABASE_ANON_KEY || saved.anonKey || '').trim();
-  return { url, anonKey };
+  return {
+    url: DEFAULT_SUPABASE_URL.trim(),
+    anonKey: DEFAULT_SUPABASE_ANON_KEY.trim(),
+  };
 }
 
 function buildSupabaseHeaders(anonKey) {
@@ -183,36 +178,41 @@ export default function App() {
   const [appointments, setAppointments] = usePersistentState('mv_appointments_clean_v1', INITIAL_APPOINTMENTS);
 
   const [cloudReady, setCloudReady] = useState(false);
-  const [credsVersion, setCredsVersion] = useState(0);
 
+  // Carga automática desde Supabase al abrir la app y refresco periódico para otros dispositivos
   useEffect(() => {
     let active = true;
-    setCloudReady(false);
-    (async () => {
+
+    const syncFromRemote = async () => {
       try {
         const remote = await loadStateFromSupabase();
-        if (active && remote && Object.keys(remote).length > 0) {
-          if (remote.ipsConfig) setIpsConfig(remote.ipsConfig);
-          if (Array.isArray(remote.specialties)) setSpecialties(remote.specialties);
-          if (Array.isArray(remote.epsList)) setEpsList(remote.epsList);
-          if (Array.isArray(remote.exemptRules)) setExemptRules(remote.exemptRules);
-          if (Array.isArray(remote.ultrasoundRules)) setUltrasoundRules(remote.ultrasoundRules);
-          if (Array.isArray(remote.usedAuths)) setUsedAuths(remote.usedAuths);
-          if (Array.isArray(remote.patientsDb)) setPatientsDb(remote.patientsDb);
-          if (Array.isArray(remote.quotas)) setQuotas(remote.quotas);
-          if (Array.isArray(remote.appointments)) setAppointments(remote.appointments);
-        }
+        if (!active || !remote || typeof remote !== 'object') return;
+        if (remote.ipsConfig) setIpsConfig(remote.ipsConfig);
+        if (Array.isArray(remote.specialties)) setSpecialties(remote.specialties);
+        if (Array.isArray(remote.epsList)) setEpsList(remote.epsList);
+        if (Array.isArray(remote.exemptRules)) setExemptRules(remote.exemptRules);
+        if (Array.isArray(remote.ultrasoundRules)) setUltrasoundRules(remote.ultrasoundRules);
+        if (Array.isArray(remote.usedAuths)) setUsedAuths(remote.usedAuths);
+        if (Array.isArray(remote.patientsDb)) setPatientsDb(remote.patientsDb);
+        if (Array.isArray(remote.quotas)) setQuotas(remote.quotas);
+        if (Array.isArray(remote.appointments)) setAppointments(remote.appointments);
       } catch {
-        // Si falla la red, continúa con datos locales
+        // Si no hay red o la tabla aún no responde, sigue con datos locales
       } finally {
         if (active) setCloudReady(true);
       }
-    })();
+    };
+
+    syncFromRemote();
+    const interval = setInterval(syncFromRemote, 5000);
+
     return () => {
       active = false;
+      clearInterval(interval);
     };
-  }, [credsVersion]);
+  }, []);
 
+  // Guardado automático en Supabase cada vez que cambia cualquier dato en la plataforma
   useEffect(() => {
     if (!cloudReady) return;
     const timer = setTimeout(() => {
@@ -227,7 +227,8 @@ export default function App() {
         quotas,
         appointments,
       }).catch(() => {});
-    }, 400);
+    }, 300);
+
     return () => clearTimeout(timer);
   }, [
     cloudReady,
@@ -665,7 +666,6 @@ export default function App() {
             setCloudConfig={setCloudConfig}
             onPullCloud={pullFromCloud}
             onPushCloud={pushSnapshotToCloud}
-            onCredsUpdated={() => setCredsVersion((v) => v + 1)}
             specialties={specialties}
             setSpecialties={setSpecialties}
             quotas={quotas}
@@ -2411,9 +2411,6 @@ function RulesAndConfigTab({
   setIpsConfig,
   cloudConfig,
   setCloudConfig,
-  onPullCloud,
-  onPushCloud,
-  onCredsUpdated,
   specialties,
   setSpecialties,
   quotas,
@@ -2433,15 +2430,9 @@ function RulesAndConfigTab({
   const [remissionName, setRemissionName] = useState(ipsConfig.remissionName || '');
   const [nit, setNit] = useState(ipsConfig.nit || '');
 
-  const [syncUrl, setSyncUrl] = useState(cloudConfig.syncUrl || '');
   const [whatsappWebhookUrl, setWhatsappWebhookUrl] = useState(
     cloudConfig.whatsappWebhookUrl || ''
   );
-  const [autoSync, setAutoSync] = useState(Boolean(cloudConfig.autoSync));
-
-  const initialCreds = getSupabaseCredentials();
-  const [supabaseUrlInput, setSupabaseUrlInput] = useState(initialCreds.url || '');
-  const [supabaseAnonKeyInput, setSupabaseAnonKeyInput] = useState(initialCreds.anonKey || '');
 
   const [newSpecName, setNewSpecName] = useState('');
   const [newSpecIdType, setNewSpecIdType] = useState('general');
@@ -2467,9 +2458,7 @@ function RulesAndConfigTab({
   }, [ipsConfig]);
 
   useEffect(() => {
-    setSyncUrl(cloudConfig.syncUrl || '');
     setWhatsappWebhookUrl(cloudConfig.whatsappWebhookUrl || '');
-    setAutoSync(Boolean(cloudConfig.autoSync));
   }, [cloudConfig]);
 
   useEffect(() => {
@@ -2478,21 +2467,14 @@ function RulesAndConfigTab({
     }
   }, [specialties, exSpec]);
 
-  const handleSaveSupabaseCreds = (e) => {
+  const handleSaveWebhook = (e) => {
     e.preventDefault();
-    try {
-      localStorage.setItem(
-        'mv_supabase_creds_v1',
-        JSON.stringify({
-          url: supabaseUrlInput.trim(),
-          anonKey: supabaseAnonKeyInput.trim(),
-        })
-      );
-      if (onCredsUpdated) onCredsUpdated();
-      notify('Credenciales de Supabase guardadas y sincronizando.');
-    } catch {
-      notify('No se pudieron guardar las credenciales.', 'error');
-    }
+    setCloudConfig((prev) => ({
+      ...prev,
+      whatsappWebhookUrl: whatsappWebhookUrl.trim(),
+      autoSync: true,
+    }));
+    notify('Webhook de WhatsApp guardado.');
   };
 
   const handleSaveCloud = (e) => {
@@ -2646,96 +2628,40 @@ function RulesAndConfigTab({
 
   return (
     <div className="space-y-6">
-      <div className="bg-white rounded-2xl shadow-sm border border-sky-200 p-5 space-y-4">
+      <div className="bg-white rounded-2xl shadow-sm border border-sky-200 p-5 space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
             <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
               <Cloud className="w-5 h-5 text-sky-600" />
-              <span>Conexión en la Nube (Supabase / Webhook) y WhatsApp</span>
+              <span>Sincronización Automática con Supabase</span>
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Para que en otro dispositivo o navegador no salga en cero, pega aquí tu Project URL y
-              Anon Key de Supabase (o ponlos en DEFAULT_SUPABASE_URL y DEFAULT_SUPABASE_ANON_KEY en
-              App.jsx y súbelo a GitHub).
+              La plataforma guarda y lee automáticamente en Supabase sin pedir claves ni botones manuales. Al abrir el mismo enlace en otro dispositivo, verá lo mismo.
             </p>
           </div>
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={onPullCloud}
-              className="text-xs bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold px-3 py-2 rounded-xl border border-slate-300"
-            >
-              Traer de la Nube
-            </button>
-            <button
-              type="button"
-              onClick={onPushCloud}
-              className="text-xs bg-sky-600 hover:bg-sky-700 text-white font-semibold px-3 py-2 rounded-xl"
-            >
-              Subir Estado Ahora
-            </button>
-          </div>
+          <span className="text-xs font-semibold px-3 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 self-start sm:self-auto">
+            Automático activo
+          </span>
         </div>
 
-        <form onSubmit={handleSaveSupabaseCreds} className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
-          <input
-            type="url"
-            value={supabaseUrlInput}
-            onChange={(e) => setSupabaseUrlInput(e.target.value)}
-            placeholder="Supabase Project URL (https://xxxx.supabase.co)"
-            className="md:col-span-5 text-xs border border-slate-300 rounded-xl px-3 py-2.5 bg-slate-50"
-          />
-          <input
-            type="text"
-            value={supabaseAnonKeyInput}
-            onChange={(e) => setSupabaseAnonKeyInput(e.target.value)}
-            placeholder="Supabase anon / public key"
-            className="md:col-span-5 text-xs border border-slate-300 rounded-xl px-3 py-2.5 bg-slate-50"
-          />
-          <button
-            type="submit"
-            className="md:col-span-2 bg-sky-700 hover:bg-sky-800 text-white text-xs font-bold py-2.5 rounded-xl"
-          >
-            Guardar Supabase
-          </button>
-        </form>
-
-        <form
-          onSubmit={handleSaveCloud}
-          className="grid grid-cols-1 md:grid-cols-12 gap-2.5 pt-2 border-t border-slate-100"
-        >
-          <input
-            type="url"
-            value={syncUrl}
-            onChange={(e) => setSyncUrl(e.target.value)}
-            placeholder="URL API / Webhook de sincronización en la nube (https://...)"
-            className="md:col-span-5 text-xs border border-slate-300 rounded-xl px-3 py-2.5 bg-slate-50"
-          />
+        <form onSubmit={handleSaveWebhook} className="grid grid-cols-1 md:grid-cols-12 gap-2.5 pt-2 border-t border-slate-100">
           <input
             type="url"
             value={whatsappWebhookUrl}
             onChange={(e) => setWhatsappWebhookUrl(e.target.value)}
-            placeholder="URL Webhook envío WhatsApp al aprobar/rechazar (https://...)"
-            className="md:col-span-5 text-xs border border-slate-300 rounded-xl px-3 py-2.5 bg-slate-50"
+            placeholder="URL Webhook envío WhatsApp al aprobar/rechazar (opcional, https://...)"
+            className="md:col-span-9 text-xs border border-slate-300 rounded-xl px-3 py-2.5 bg-slate-50"
           />
           <button
             type="submit"
-            className="md:col-span-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold py-2.5 rounded-xl"
+            className="md:col-span-3 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold py-2.5 rounded-xl"
           >
-            Guardar Nube
+            Guardar Webhook WA
           </button>
-          <label className="md:col-span-12 flex items-center gap-2 text-xs text-slate-700 pt-1">
-            <input
-              type="checkbox"
-              checked={autoSync}
-              onChange={(e) => setAutoSync(e.target.checked)}
-              className="rounded border-slate-300"
-            />
-            <span>Enviar automáticamente nuevas solicitudes a la URL de sincronización en la nube</span>
-          </label>
         </form>
       </div>
 
+      {/* ASISTENTE RÁPIDO DE PUESTA EN MARCHA */}
       <div className="bg-gradient-to-r from-emerald-50 to-teal-50 rounded-2xl border border-emerald-200 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-700 block">
@@ -2745,8 +2671,7 @@ function RulesAndConfigTab({
             ¿Quieres cargar una estructura base lista para operar hoy y luego ajustarla a tu IPS?
           </h3>
           <p className="text-xs text-slate-600 mt-0.5">
-            Activa servicios mensuales, fechas de atención, reglas de exención y ecografías
-            obstétricas en un clic.
+            Activa servicios mensuales, fechas de atención, reglas de exención y ecografías obstétricas en un clic.
           </p>
         </div>
         <button
@@ -2758,6 +2683,7 @@ function RulesAndConfigTab({
         </button>
       </div>
 
+      {/* 1. NOMBRE EXACTO DE REMISIÓN */}
       <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
         <h2 className="text-base font-bold text-slate-900 mb-1">
           1. Nombre Exacto de Remisión de Nuestro Centro (IPS)
@@ -2787,130 +2713,6 @@ function RulesAndConfigTab({
             Guardar IPS
           </button>
         </form>
-      </div>
-
-      <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 space-y-4">
-        <div>
-          <h2 className="text-base font-bold text-slate-900 mb-1">
-            2. Servicios Prestados y Fechas de Atención (1 día al mes)
-          </h2>
-          <p className="text-xs text-slate-500">
-            Solo los servicios agregados aquí aparecen en el menú de WhatsApp. Elimina cualquier
-            servicio que no se preste.
-          </p>
-        </div>
-
-        <form
-          onSubmit={handleAddSpecialty}
-          className="grid grid-cols-1 sm:grid-cols-12 gap-2 bg-slate-50 p-3 rounded-xl border border-slate-200"
-        >
-          <input
-            type="text"
-            value={newSpecName}
-            onChange={(e) => setNewSpecName(e.target.value)}
-            placeholder="Nombre del servicio (ej. Ginecología, Medicina General)"
-            className="sm:col-span-4 text-xs border border-slate-300 rounded-lg px-2.5 py-2 bg-white"
-          />
-          <select
-            value={newSpecIdType}
-            onChange={(e) => setNewSpecIdType(e.target.value)}
-            className="sm:col-span-2 text-xs border border-slate-300 rounded-lg px-2 py-2 bg-white"
-          >
-            <option value="general">Servicio general</option>
-            <option value="gineco">Ginecología (Gestantes)</option>
-          </select>
-          <select
-            value={newSpecMode}
-            onChange={(e) => setNewSpecMode(e.target.value)}
-            className="sm:col-span-2 text-xs border border-slate-300 rounded-lg px-2 py-2 bg-white"
-          >
-            <option value="arrival">Orden de llegada</option>
-            <option value="scheduled">Con hora asignada</option>
-          </select>
-          <input
-            type="date"
-            value={newSpecDate}
-            onChange={(e) => setNewSpecDate(e.target.value)}
-            className="sm:col-span-2 text-xs border border-slate-300 rounded-lg px-2 py-2 bg-white"
-          />
-          <button
-            type="submit"
-            className="sm:col-span-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold py-2 rounded-lg"
-          >
-            + Agregar Servicio
-          </button>
-        </form>
-
-        <div className="space-y-3">
-          {specialties.length === 0 ? (
-            <div className="text-xs text-slate-400 text-center py-6 border border-dashed border-slate-200 rounded-xl">
-              No hay servicios agregados todavía.
-            </div>
-          ) : (
-            specialties.map((s) => {
-              const serviceDates = quotas.filter((q) => q.specialtyId === s.id);
-              return (
-                <div
-                  key={s.id}
-                  className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2.5"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div>
-                      <span className="font-bold text-sm text-slate-900">{s.name}</span>
-                      <span className="ml-2 text-[11px] px-2 py-0.5 rounded-full bg-blue-100 text-blue-800 font-semibold">
-                        {s.frequency}
-                      </span>
-                    </div>
-                    <button
-                      onClick={() => onRemoveService(s.id)}
-                      className="text-xs text-rose-600 hover:text-rose-800 font-semibold flex items-center gap-1"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Eliminar</span>
-                    </button>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    {serviceDates.map((sd) => (
-                      <span
-                        key={sd.id}
-                        className="inline-flex items-center gap-1.5 text-xs bg-white border border-slate-300 px-2.5 py-1 rounded-lg font-medium"
-                      >
-                        <span>
-                          {sd.dayLabel} ({sd.date})
-                        </span>
-                        <button
-                          onClick={() => handleDeleteServiceDate(sd.id)}
-                          className="text-rose-500 hover:text-rose-700"
-                        >
-                          ×
-                        </button>
-                      </span>
-                    ))}
-
-                    <div className="flex items-center gap-1.5">
-                      <input
-                        type="date"
-                        value={dateInputsBySpec[s.id] || ''}
-                        onChange={(e) =>
-                          setDateInputsBySpec((prev) => ({ ...prev, [s.id]: e.target.value }))
-                        }
-                        className="text-xs border border-slate-300 rounded-lg px-2 py-1 bg-white"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => handleAddServiceDate(s.id)}
-                        className="text-xs bg-blue-600 hover:bg-blue-700 text-white font-semibold px-2.5 py-1 rounded-lg"
-                      >
-                        + Fecha
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              );
-            })
-          )}
-        </div>
       </div>
 
       <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 space-y-4">
