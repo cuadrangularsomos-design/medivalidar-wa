@@ -24,12 +24,10 @@ import {
 } from 'lucide-react';
 
 // ============================================================================
-// CONFIGURACIÓN GLOBAL DE SUPABASE (OPCIONAL: PEGA AQUÍ PARA TODOS LOS EQUIPOS)
+// CONFIGURACIÓN GLOBAL DE SUPABASE (COMPLETADA PARA TODOS LOS EQUIPOS)
 // ============================================================================
-// Si dejas esto vacío aquí, igual puedes pegarlo dentro de la app en "Reglas y Nube",
-// pero si lo pegas aquí y lo subes a GitHub, cualquier dispositivo cargará tus datos.
-const DEFAULT_SUPABASE_URL = '';
-const DEFAULT_SUPABASE_ANON_KEY = '';
+const DEFAULT_SUPABASE_URL = 'https://xshdklzzkadxmrgeltns.supabase.co';
+const DEFAULT_SUPABASE_ANON_KEY = 'sb_publishable_KbvSVFiIdkQD9H5DTCZZaA_adDY5UfG';
 
 function getSupabaseCredentials() {
   let saved = {};
@@ -57,11 +55,15 @@ async function loadStateFromSupabase() {
   if (!url.startsWith('http') || !anonKey) {
     return null;
   }
-  const endpoint = `${url.replace(/\/+$/, '')}/rest/v1/medivalidar_state?id=eq.main&select=data`;
-  const res = await fetch(endpoint, { headers: buildSupabaseHeaders(anonKey) });
-  if (!res.ok) throw new Error('Error leyendo de Supabase');
-  const rows = await res.json();
-  return rows?.[0]?.data || null;
+  try {
+    const endpoint = `${url.replace(/\/+$/, '')}/rest/v1/medivalidar_state?id=eq.main&select=data`;
+    const res = await fetch(endpoint, { headers: buildSupabaseHeaders(anonKey) });
+    if (!res.ok) throw new Error('Error leyendo de Supabase');
+    const rows = await res.json();
+    return rows?.[0]?.data || null;
+  } catch (err) {
+    throw err;
+  }
 }
 
 async function saveStateToSupabase(data) {
@@ -69,20 +71,24 @@ async function saveStateToSupabase(data) {
   if (!url.startsWith('http') || !anonKey) {
     return false;
   }
-  const endpoint = `${url.replace(/\/+$/, '')}/rest/v1/medivalidar_state?on_conflict=id`;
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers: buildSupabaseHeaders(anonKey),
-    body: JSON.stringify([
-      {
-        id: 'main',
-        data,
-        updated_at: new Date().toISOString(),
-      },
-    ]),
-  });
-  if (!res.ok) throw new Error('Error guardando en Supabase');
-  return true;
+  try {
+    const endpoint = `${url.replace(/\/+$/, '')}/rest/v1/medivalidar_state?on_conflict=id`;
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: buildSupabaseHeaders(anonKey),
+      body: JSON.stringify([
+        {
+          id: 'main',
+          data,
+          updated_at: new Date().toISOString(),
+        },
+      ]),
+    });
+    if (!res.ok) throw new Error('Error guardando en Supabase');
+    return true;
+  } catch (err) {
+    throw err;
+  }
 }
 
 // ============================================================================
